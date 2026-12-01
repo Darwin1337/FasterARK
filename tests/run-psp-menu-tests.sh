@@ -6,7 +6,7 @@ repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 build=$(mktemp -d)
 trap 'rm -f -- "$build/"*; rmdir -- "$build"' EXIT
 
-for header in pspsdk.h pspctrl.h pspdisplay.h pspgu.h systemctrl_ark.h rebootexconfig.h \
+for header in pspsdk.h pspctrl.h pspdebug.h pspdisplay.h pspgu.h systemctrl_ark.h rebootexconfig.h \
     libpspexploit.h ya2d.h tinyfont.h; do
     printf '#include "psp_menu_stubs.h"\n' > "$build/$header"
 done

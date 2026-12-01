@@ -1,6 +1,7 @@
 #include <string.h>
 #include <pspsdk.h>
 #include <pspctrl.h>
+#include <pspdebug.h>
 #include <pspdisplay.h>
 #include <pspgu.h>
 
@@ -18,7 +19,6 @@ KernelFunctions k_tbl;
 
 #define CLEAR_COLOR 0x00000000
 #define WHITE_COLOR 0xFFFFFFFF
-#define MENU_PANEL_COLOR 0xFF202020
 
 typedef enum {
     MENU_INSTALL,
@@ -58,26 +58,15 @@ static void startFrame(void){
         ya2d_draw_texture(icon, 0, 272-icon->height);
 }
 
-static void drawInstallMenu(struct ya2d_texture *panel, MenuOption selected){
-    /* Draw the panel and its labels together through the GPU. */
-    u32 *pixels = panel->data;
-    for (size_t i = 0; i < panel->data_size / sizeof(*pixels); ++i)
-        pixels[i] = MENU_PANEL_COLOR;
-
-    tinyFontPrintTextImage(pixels, panel->width, panel->height, msx,
-        16, 12, "FasterARK", WHITE_COLOR, NULL);
-    tinyFontPrintTextImage(pixels, panel->width, panel->height, msx, 16, 34,
-        selected == MENU_INSTALL ? "> Install" : "  Install", WHITE_COLOR, NULL);
-    tinyFontPrintTextImage(pixels, panel->width, panel->height, msx, 16, 48,
-        selected == MENU_EXIT ? "> Exit" : "  Exit", WHITE_COLOR, NULL);
-    tinyFontPrintTextImage(pixels, panel->width, panel->height, msx,
-        16, 72, "Up/Down: Select   X: Confirm", WHITE_COLOR, NULL);
-    ya2d_flush_texture(panel);
-
-    startFrame();
-    ya2d_draw_texture(panel, 112, 80);
-    ya2d_finish_drawing();
-    ya2d_swapbuffers();
+static void drawInstallMenu(MenuOption selected){
+    pspDebugScreenSetXY(16, 11);
+    pspDebugScreenPuts("FasterARK");
+    pspDebugScreenSetXY(16, 14);
+    pspDebugScreenPuts(selected == MENU_INSTALL ? "> Install" : "  Install");
+    pspDebugScreenSetXY(16, 16);
+    pspDebugScreenPuts(selected == MENU_EXIT ? "> Exit" : "  Exit");
+    pspDebugScreenSetXY(16, 19);
+    pspDebugScreenPuts("Up/Down: Select   X: Confirm");
 }
 
 static MenuOption chooseInstallAction(void){
@@ -85,10 +74,8 @@ static MenuOption chooseInstallAction(void){
     /* A button already held when FasterARK opens must be released first. */
     u32 previous = directions | PSP_CTRL_CROSS;
     MenuOption selected = MENU_EXIT;
-    struct ya2d_texture *panel = ya2d_create_texture(256, 96, GU_PSM_8888, YA2D_PLACE_RAM);
-    if (!panel)
-        return MENU_EXIT;
-    drawInstallMenu(panel, selected);
+    pspDebugScreenInit();
+    drawInstallMenu(selected);
 
     for (;;){
         SceCtrlData pad;
@@ -102,19 +89,16 @@ static MenuOption chooseInstallAction(void){
         /* A direction and Cross in the same sample only moves the cursor. */
         if (navigation == PSP_CTRL_UP && selected != MENU_INSTALL){
             selected = MENU_INSTALL;
-            drawInstallMenu(panel, selected);
+            drawInstallMenu(selected);
         }
         else if (navigation == PSP_CTRL_DOWN && selected != MENU_EXIT){
             selected = MENU_EXIT;
-            drawInstallMenu(panel, selected);
+            drawInstallMenu(selected);
         }
         else if (!navigation && (pressed & PSP_CTRL_CROSS)){
-            break;
+            return selected;
         }
     }
-
-    ya2d_free_texture(panel);
-    return selected;
 }
 
 int drawthread(SceSize args, void *argp){
@@ -162,13 +146,12 @@ int main(int argc, char** argv){
     int res = 0;
     eboot_path = argv[0];
 
-    loadGraphics(eboot_path);
-
     if (chooseInstallAction() == MENU_EXIT){
         sceKernelExitGame();
         return 0;
     }
 
+    loadGraphics(eboot_path);
     startProgressDrawing();
     curtext = "ARK-5 Loader Started.";
     
