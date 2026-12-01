@@ -1,6 +1,6 @@
-#include <errno.h>
-#include <sys/socket.h>
+#include <string.h>
 #include <pspsdk.h>
+#include <pspctrl.h>
 #include <pspdisplay.h>
 #include <pspgu.h>
 
@@ -18,6 +18,11 @@ KernelFunctions k_tbl;
 
 #define CLEAR_COLOR 0x00000000
 #define WHITE_COLOR 0xFFFFFFFF
+
+typedef enum {
+    MENU_INSTALL,
+    MENU_EXIT
+} MenuOption;
 
 typedef struct
 {
@@ -43,14 +48,68 @@ struct ya2d_texture* icon;
 extern void kmain();
 extern char* eboot_path;
 
+static void startFrame(void){
+    ya2d_start_drawing();
+    ya2d_clear_screen(CLEAR_COLOR);
+    if (background)
+        ya2d_draw_texture(background, 0, 0);
+    if (icon)
+        ya2d_draw_texture(icon, 0, 272-icon->height);
+}
+
+static void drawInstallMenu(MenuOption selected){
+    startFrame();
+    ya2d_draw_rect(112, 80, 256, 96, 0xFF202020, 1);
+    /* Finish GPU drawing before tinyfont writes directly to the framebuffer. */
+    ya2d_finish_drawing();
+
+    void *buffer = ya2d_get_drawbuffer();
+    tinyFontPrintTextScreenBuf(buffer, msx, 128, 92, "FasterARK", WHITE_COLOR, NULL);
+    tinyFontPrintTextScreenBuf(buffer, msx, 128, 114,
+        selected == MENU_INSTALL ? "> Install" : "  Install", WHITE_COLOR, NULL);
+    tinyFontPrintTextScreenBuf(buffer, msx, 128, 128,
+        selected == MENU_EXIT ? "> Exit" : "  Exit", WHITE_COLOR, NULL);
+    tinyFontPrintTextScreenBuf(buffer, msx, 128, 152,
+        "Up/Down: Select   X: Confirm", WHITE_COLOR, NULL);
+
+    ya2d_swapbuffers();
+}
+
+static MenuOption chooseInstallAction(void){
+    const u32 directions = PSP_CTRL_UP | PSP_CTRL_DOWN;
+    /* A button already held when FasterARK opens must be released first. */
+    u32 previous = directions | PSP_CTRL_CROSS;
+    MenuOption selected = MENU_EXIT;
+    drawInstallMenu(selected);
+
+    for (;;){
+        SceCtrlData pad;
+        if (sceCtrlReadBufferPositive(&pad, 1) != 1)
+            continue;
+
+        u32 pressed = pad.Buttons & ~previous;
+        previous = pad.Buttons;
+        u32 navigation = pressed & directions;
+
+        /* A direction and Cross in the same sample only moves the cursor. */
+        if (navigation == PSP_CTRL_UP && selected != MENU_INSTALL){
+            selected = MENU_INSTALL;
+            drawInstallMenu(selected);
+        }
+        else if (navigation == PSP_CTRL_DOWN && selected != MENU_EXIT){
+            selected = MENU_EXIT;
+            drawInstallMenu(selected);
+        }
+        else if (!navigation && (pressed & PSP_CTRL_CROSS)){
+            return selected;
+        }
+    }
+}
+
 int drawthread(SceSize args, void *argp){
     
     while (working){
-        ya2d_start_drawing();
-        ya2d_clear_screen(CLEAR_COLOR);
-        
-        ya2d_draw_texture(background, 0, 0);
-        ya2d_draw_texture(icon, 0, 272-icon->height);
+        startFrame();
 
         if (curtext){
             ya2d_draw_rect(100, 100, 8*strlen(curtext), 8, 0x8000ff00, 1);
@@ -64,22 +123,25 @@ int drawthread(SceSize args, void *argp){
     return 0;
 }
 
-void loadGraphics(int argc, char** argv){
-
-    PBPHeader header;
-    
-    int fd = sceIoOpen(argv[0], PSP_O_RDONLY, 0777);
-    sceIoRead(fd, &header, sizeof(PBPHeader));
-    sceIoClose(fd);
-    
+static void loadGraphics(const char *path){
     ya2d_init();
     ya2d_set_vsync(1);
-    background = ya2d_load_PNG_file_offset(argv[0], YA2D_PLACE_RAM, header.pic1_offset);
-    icon = ya2d_load_PNG_file_offset(argv[0], YA2D_PLACE_RAM, header.icon0_offset);
 
+    PBPHeader header;
+    int fd = sceIoOpen(path, PSP_O_RDONLY, 0777);
+    if (fd >= 0){
+        int size = sceIoRead(fd, &header, sizeof(header));
+        sceIoClose(fd);
+        if (size == sizeof(header)){
+            background = ya2d_load_PNG_file_offset(path, YA2D_PLACE_RAM, header.pic1_offset);
+            icon = ya2d_load_PNG_file_offset(path, YA2D_PLACE_RAM, header.icon0_offset);
+        }
+    }
+}
+
+static void startProgressDrawing(void){
     SceUID thid = sceKernelCreateThread("draw_thread", &drawthread, 0x10, 0x20000, PSP_THREAD_ATTR_USER|PSP_THREAD_ATTR_VFPU, NULL);
     if (thid >= 0){
-        // start thread and wait for it to end
         sceKernelStartThread(thid, 0, NULL);
     }
 }
@@ -89,8 +151,14 @@ int main(int argc, char** argv){
     int res = 0;
     eboot_path = argv[0];
 
-    loadGraphics(argc, argv);
+    loadGraphics(eboot_path);
 
+    if (chooseInstallAction() == MENU_EXIT){
+        sceKernelExitGame();
+        return 0;
+    }
+
+    startProgressDrawing();
     curtext = "ARK-5 Loader Started.";
     
     curtext = "Initializing kernel exploit...";
