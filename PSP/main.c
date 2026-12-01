@@ -18,6 +18,7 @@ KernelFunctions k_tbl;
 
 #define CLEAR_COLOR 0x00000000
 #define WHITE_COLOR 0xFFFFFFFF
+#define MENU_PANEL_COLOR 0xFF202020
 
 typedef enum {
     MENU_INSTALL,
@@ -57,21 +58,25 @@ static void startFrame(void){
         ya2d_draw_texture(icon, 0, 272-icon->height);
 }
 
-static void drawInstallMenu(MenuOption selected){
-    startFrame();
-    ya2d_draw_rect(112, 80, 256, 96, 0xFF202020, 1);
-    /* Finish GPU drawing before tinyfont writes directly to the framebuffer. */
-    ya2d_finish_drawing();
+static void drawInstallMenu(struct ya2d_texture *panel, MenuOption selected){
+    /* Draw the panel and its labels together through the GPU. */
+    u32 *pixels = panel->data;
+    for (size_t i = 0; i < panel->data_size / sizeof(*pixels); ++i)
+        pixels[i] = MENU_PANEL_COLOR;
 
-    void *buffer = ya2d_get_drawbuffer();
-    tinyFontPrintTextScreenBuf(buffer, msx, 128, 92, "FasterARK", WHITE_COLOR, NULL);
-    tinyFontPrintTextScreenBuf(buffer, msx, 128, 114,
+    tinyFontPrintTextImage(pixels, panel->width, panel->height, msx,
+        16, 12, "FasterARK", WHITE_COLOR, NULL);
+    tinyFontPrintTextImage(pixels, panel->width, panel->height, msx, 16, 34,
         selected == MENU_INSTALL ? "> Install" : "  Install", WHITE_COLOR, NULL);
-    tinyFontPrintTextScreenBuf(buffer, msx, 128, 128,
+    tinyFontPrintTextImage(pixels, panel->width, panel->height, msx, 16, 48,
         selected == MENU_EXIT ? "> Exit" : "  Exit", WHITE_COLOR, NULL);
-    tinyFontPrintTextScreenBuf(buffer, msx, 128, 152,
-        "Up/Down: Select   X: Confirm", WHITE_COLOR, NULL);
+    tinyFontPrintTextImage(pixels, panel->width, panel->height, msx,
+        16, 72, "Up/Down: Select   X: Confirm", WHITE_COLOR, NULL);
+    ya2d_flush_texture(panel);
 
+    startFrame();
+    ya2d_draw_texture(panel, 112, 80);
+    ya2d_finish_drawing();
     ya2d_swapbuffers();
 }
 
@@ -80,7 +85,10 @@ static MenuOption chooseInstallAction(void){
     /* A button already held when FasterARK opens must be released first. */
     u32 previous = directions | PSP_CTRL_CROSS;
     MenuOption selected = MENU_EXIT;
-    drawInstallMenu(selected);
+    struct ya2d_texture *panel = ya2d_create_texture(256, 96, GU_PSM_8888, YA2D_PLACE_RAM);
+    if (!panel)
+        return MENU_EXIT;
+    drawInstallMenu(panel, selected);
 
     for (;;){
         SceCtrlData pad;
@@ -94,16 +102,19 @@ static MenuOption chooseInstallAction(void){
         /* A direction and Cross in the same sample only moves the cursor. */
         if (navigation == PSP_CTRL_UP && selected != MENU_INSTALL){
             selected = MENU_INSTALL;
-            drawInstallMenu(selected);
+            drawInstallMenu(panel, selected);
         }
         else if (navigation == PSP_CTRL_DOWN && selected != MENU_EXIT){
             selected = MENU_EXIT;
-            drawInstallMenu(selected);
+            drawInstallMenu(panel, selected);
         }
         else if (!navigation && (pressed & PSP_CTRL_CROSS)){
-            return selected;
+            break;
         }
     }
+
+    ya2d_free_texture(panel);
+    return selected;
 }
 
 int drawthread(SceSize args, void *argp){
