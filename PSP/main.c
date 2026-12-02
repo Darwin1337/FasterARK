@@ -1,15 +1,16 @@
+#include <stddef.h>
 #include <string.h>
+
 #include <pspsdk.h>
 #include <pspctrl.h>
-#include <pspdebug.h>
-#include <pspdisplay.h>
-#include <pspgu.h>
 
 #include <systemctrl_ark.h>
 #include <rebootexconfig.h>
 #include <libpspexploit.h>
-#include <ya2d.h>
-#include <tinyfont.h>
+
+#include "install_check.h"
+#include "psp_ui.h"
+#include "psp_menu_input.h"
 
 PSP_MODULE_INFO("FasterARK PSP", PSP_MODULE_USER, 1, 0);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
@@ -17,65 +18,18 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
 
 KernelFunctions k_tbl;
 
-#define CLEAR_COLOR 0x00000000
-#define WHITE_COLOR 0xFFFFFFFF
-
-typedef enum {
-    MENU_INSTALL,
-    MENU_EXIT
-} MenuOption;
-
-typedef struct
-{
-    u32 magic;
-    u32 version;
-    u32 param_offset;
-    u32 icon0_offset;
-    u32 icon1_offset;
-    u32 pic0_offset;
-    u32 pic1_offset;
-    u32 snd0_offset;
-    u32 elf_offset;
-    u32 psar_offset;
-} PBPHeader;
-
 int working = 1;
 char* curtext = NULL;
-
-
-struct ya2d_texture* background;
-struct ya2d_texture* icon;
 
 extern void kmain();
 extern char* eboot_path;
 
-static void startFrame(void){
-    ya2d_start_drawing();
-    ya2d_clear_screen(CLEAR_COLOR);
-    if (background)
-        ya2d_draw_texture(background, 0, 0);
-    if (icon)
-        ya2d_draw_texture(icon, 0, 272-icon->height);
-}
-
-static void drawInstallMenu(MenuOption selected){
-    pspDebugScreenSetXY(16, 11);
-    pspDebugScreenPuts("FasterARK");
-    pspDebugScreenSetXY(16, 14);
-    pspDebugScreenPuts(selected == MENU_INSTALL ? "> Install" : "  Install");
-    pspDebugScreenSetXY(16, 16);
-    pspDebugScreenPuts(selected == MENU_EXIT ? "> Exit" : "  Exit");
-    pspDebugScreenSetXY(16, 19);
-    pspDebugScreenPuts("Up/Down: Select   X: Confirm");
-}
-
 static MenuOption chooseInstallAction(void){
-    const u32 directions = PSP_CTRL_UP | PSP_CTRL_DOWN;
+    const u32 directions = PSP_MENU_DIRECTIONS;
     /* A button already held when FasterARK opens must be released first. */
-    u32 previous = directions | PSP_CTRL_CROSS;
+    u32 previous = directions | PSP_CTRL_CROSS | PSP_CTRL_CIRCLE;
     MenuOption selected = MENU_EXIT;
-    pspDebugScreenInit();
-    drawInstallMenu(selected);
+    uiDrawMenu(selected);
 
     for (;;){
         SceCtrlData pad;
@@ -85,60 +39,63 @@ static MenuOption chooseInstallAction(void){
         u32 pressed = pad.Buttons & ~previous;
         previous = pad.Buttons;
         u32 navigation = pressed & directions;
+        int movement = menuMovement(navigation);
 
         /* A direction and Cross in the same sample only moves the cursor. */
-        if (navigation == PSP_CTRL_UP && selected != MENU_INSTALL){
-            selected = MENU_INSTALL;
-            drawInstallMenu(selected);
+        if (movement < 0 && selected != MENU_INSTALL){
+            --selected;
+            uiDrawMenu(selected);
         }
-        else if (navigation == PSP_CTRL_DOWN && selected != MENU_EXIT){
-            selected = MENU_EXIT;
-            drawInstallMenu(selected);
+        else if (movement > 0 && selected != MENU_EXIT){
+            ++selected;
+            uiDrawMenu(selected);
         }
         else if (!navigation && (pressed & PSP_CTRL_CROSS)){
+            if (selected == MENU_CHECK){
+                showInstallationCheck(eboot_path, &previous);
+                uiDrawMenu(selected);
+                continue;
+            }
             return selected;
         }
     }
 }
 
-int drawthread(SceSize args, void *argp){
-    
-    while (working){
-        startFrame();
-
-        if (curtext){
-            ya2d_draw_rect(100, 100, 8*strlen(curtext), 8, 0x8000ff00, 1);
-            tinyFontPrintTextScreenBuf(ya2d_get_drawbuffer(), msx, 100, 100, curtext, WHITE_COLOR, NULL);
+static int drawthread(SceSize args, void *argp)
+{
+    char previous[224] = "";
+    while (working) {
+        char message[sizeof(previous)];
+        strncpy(message, curtext, sizeof(message) - 1);
+        message[sizeof(message) - 1] = '\0';
+        if (strcmp(message, previous) != 0) {
+            strcpy(previous, message);
+            uiDrawProgress(message);
+        } else {
+            uiWaitFrame();
         }
-
-        ya2d_finish_drawing();
-        ya2d_swapbuffers();
     }
 
     return 0;
 }
 
-static void loadGraphics(const char *path){
-    ya2d_init();
-    ya2d_set_vsync(1);
+static SceUID startProgressDrawing(void){
+    SceUID thid = sceKernelCreateThread("draw_thread", &drawthread, 0x10, 0x20000, PSP_THREAD_ATTR_USER|PSP_THREAD_ATTR_VFPU, NULL);
+    if (thid < 0)
+        return thid;
 
-    PBPHeader header;
-    int fd = sceIoOpen(path, PSP_O_RDONLY, 0777);
-    if (fd >= 0){
-        int size = sceIoRead(fd, &header, sizeof(header));
-        sceIoClose(fd);
-        if (size == sizeof(header)){
-            background = ya2d_load_PNG_file_offset(path, YA2D_PLACE_RAM, header.pic1_offset);
-            icon = ya2d_load_PNG_file_offset(path, YA2D_PLACE_RAM, header.icon0_offset);
-        }
-    }
+    int result = sceKernelStartThread(thid, 0, NULL);
+    return result < 0 ? result : thid;
 }
 
-static void startProgressDrawing(void){
-    SceUID thid = sceKernelCreateThread("draw_thread", &drawthread, 0x10, 0x20000, PSP_THREAD_ATTR_USER|PSP_THREAD_ATTR_VFPU, NULL);
-    if (thid >= 0){
-        sceKernelStartThread(thid, 0, NULL);
-    }
+static void showStartupError(SceUID progressThread, const char *message){
+    /* Finish the current frame before handing the display back to main. */
+    working = 0;
+    if (progressThread >= 0)
+        sceKernelWaitThreadEnd(progressThread, NULL);
+
+    uiDrawProgress(message);
+    sceKernelDelayThread(4 * 1000 * 1000);
 }
 
 int main(int argc, char** argv){
@@ -146,33 +103,33 @@ int main(int argc, char** argv){
     int res = 0;
     eboot_path = argv[0];
 
+    uiInit();
     if (chooseInstallAction() == MENU_EXIT){
         sceKernelExitGame();
         return 0;
     }
 
-    loadGraphics(eboot_path);
-    startProgressDrawing();
-    curtext = "ARK-5 Loader Started.";
-    
-    curtext = "Initializing kernel exploit...";
+    curtext = "Preparing ARK-5 installer...";
+    uiDrawProgress(curtext);
+    working = 1;
+    SceUID progressThread = startProgressDrawing();
     res = pspXploitInitKernelExploit();
 
     if (res == 0){
 
-        curtext = "Corrupting kernel...";
+        curtext = "Preparing system access...";
         res = pspXploitDoKernelExploit();
         
         if (res == 0){
             pspXploitExecuteKernel(kmain);
         }
         else {
-            curtext = "ERROR executing kernel exploit";
+            showStartupError(progressThread, "ERROR: could not start the installer");
         }
     
     }
     else{
-        curtext = "ERROR initializing libpspexploit";
+        showStartupError(progressThread, "ERROR: could not prepare the installer");
     }
 
     sceKernelExitGame();

@@ -1,5 +1,5 @@
 TARGET = fasterark
-OBJS = main.o kernel.o
+OBJS = main.o install_check.o psp_ui.o psp_ui_renderer.o psp_ui_display.o kernel.o
 
 UNAME := $(shell uname)
 
@@ -17,7 +17,11 @@ PSP_EBOOT_ICON = res/icon0.png
 PSP_EBOOT_PIC1 = res/pic1.png
 
 LIBDIR = 
-LIBS = -lpspexploit -lya2d -ltinyfont -lpng -lz -lpspmath -lpspvram -lpspgum -lpspgu -lpsprtc
+LIBS = -lpspexploit -lpsprtc
 
 PSPSDK = $(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak
+
+main.o install_check.o psp_ui.o psp_ui_renderer.o psp_ui_display.o: psp_ui.h
+main.o install_check.o: psp_menu_input.h
+psp_ui_renderer.o: psp_ui_font.inc
